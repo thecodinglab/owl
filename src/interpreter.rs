@@ -1,6 +1,7 @@
 use std::{
     cell::Ref,
     collections::HashMap,
+    io::{self, Write},
     ops::Deref,
     rc::{Rc, Weak},
 };
@@ -20,6 +21,41 @@ struct Function {
     params: Vec<Param>,
     body: Block,
     scope: Weak<Scope>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Builtin {
+    Print,
+    Debug,
+}
+
+impl Builtin {
+    fn lookup(name: &str) -> Option<Builtin> {
+        match name {
+            "print" => Some(Builtin::Print),
+            "debug" => Some(Builtin::Debug),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Builtin::Print => "print",
+            Builtin::Debug => "debug",
+        }
+    }
+
+    fn arity(self) -> Option<usize> {
+        match self {
+            Builtin::Print => None,
+            Builtin::Debug => Some(1),
+        }
+    }
+}
+
+enum Callee {
+    Function(Rc<Function>),
+    Builtin(Builtin),
 }
 
 struct Scope {
@@ -139,6 +175,8 @@ impl Deref for OperandRef<'_> {
 
 pub struct Interpreter {
     frames: Vec<Frame>,
+    stdout: Box<dyn Write>,
+    stderr: Box<dyn Write>,
 }
 
 impl Default for Interpreter {
@@ -149,11 +187,19 @@ impl Default for Interpreter {
 
 impl Interpreter {
     pub fn new() -> Self {
+        Self::with_output(io::stdout(), io::stderr())
+    }
+
+    /// Creates an interpreter whose `print` writes to `stdout` and whose
+    /// `debug` writes to `stderr`.
+    pub fn with_output(stdout: impl Write + 'static, stderr: impl Write + 'static) -> Self {
         Interpreter {
             frames: vec![Frame {
                 slots: Vec::new(),
                 scope: Scope::root(),
             }],
+            stdout: Box::new(stdout),
+            stderr: Box::new(stderr),
         }
     }
 
@@ -367,20 +413,11 @@ impl Interpreter {
     // calls
 
     fn eval_call(&mut self, callee: &Expr, args: &[Expr], span: Span) -> Eval<Value> {
-        let function = self.resolve_function(callee)?;
-        if args.len() != function.params.len() {
-            return Err(Error::runtime(
-                format!(
-                    "function `{}` takes {} but {} {} supplied",
-                    function.name,
-                    plural(function.params.len(), "argument"),
-                    plural(args.len(), "argument"),
-                    if args.len() == 1 { "was" } else { "were" },
-                ),
-                span,
-            )
-            .into());
-        }
+        let function = match self.resolve_function(callee)? {
+            Callee::Function(function) => function,
+            Callee::Builtin(builtin) => return self.call_builtin(builtin, args, span),
+        };
+        check_arity(&function.name, function.params.len(), args.len(), span)?;
         let args = self.eval_args(args)?;
         self.call_function(&function, args, span)
     }
@@ -389,7 +426,7 @@ impl Interpreter {
         args.iter().map(|expr| self.eval(expr)).collect()
     }
 
-    fn resolve_function(&self, callee: &Expr) -> Result<Rc<Function>, Error> {
+    fn resolve_function(&self, callee: &Expr) -> Result<Callee, Error> {
         let ExprKind::Var(name) = &callee.kind else {
             return Err(Error::runtime(
                 "expected function, found expression",
@@ -407,12 +444,41 @@ impl Interpreter {
                 callee.span,
             ));
         }
-        self.frame().scope.lookup(name).ok_or_else(|| {
+        if let Some(function) = self.frame().scope.lookup(name) {
+            return Ok(Callee::Function(function));
+        }
+        Builtin::lookup(name).map(Callee::Builtin).ok_or_else(|| {
             Error::runtime(
                 format!("cannot find function `{name}` in this scope"),
                 callee.span,
             )
         })
+    }
+
+    fn call_builtin(&mut self, builtin: Builtin, args: &[Expr], span: Span) -> Eval<Value> {
+        if let Some(arity) = builtin.arity() {
+            check_arity(builtin.name(), arity, args.len(), span)?;
+        }
+        match builtin {
+            Builtin::Print => {
+                let operands = args
+                    .iter()
+                    .map(|arg| self.eval_operand(arg))
+                    .collect::<Eval<Vec<_>>>()?;
+                let line = operands
+                    .iter()
+                    .map(|operand| operand.get().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let _ = writeln!(self.stdout, "{line}");
+                Ok(Value::Nil)
+            }
+            Builtin::Debug => {
+                let value = self.eval(&args[0])?;
+                let _ = writeln!(self.stderr, "{value:?}");
+                Ok(value)
+            }
+        }
     }
 
     fn call_function(&mut self, function: &Function, args: Vec<Value>, span: Span) -> Eval<Value> {
@@ -537,7 +603,9 @@ impl Interpreter {
             return Err(Error::runtime("expected a variable", expr.span));
         };
         self.lookup_local(name).ok_or_else(|| {
-            let message = if self.frame().scope.lookup(name).is_some() {
+            let is_function =
+                self.frame().scope.lookup(name).is_some() || Builtin::lookup(name).is_some();
+            let message = if is_function {
                 format!("`{name}` is a function and cannot be used as a value")
             } else {
                 format!("cannot find value `{name}` in this scope")
@@ -545,6 +613,21 @@ impl Interpreter {
             Error::runtime(message, expr.span)
         })
     }
+}
+
+fn check_arity(name: &str, expected: usize, supplied: usize, span: Span) -> Result<(), Error> {
+    if expected == supplied {
+        return Ok(());
+    }
+    Err(Error::runtime(
+        format!(
+            "function `{name}` takes {} but {} {} supplied",
+            plural(expected, "argument"),
+            plural(supplied, "argument"),
+            if supplied == 1 { "was" } else { "were" },
+        ),
+        span,
+    ))
 }
 
 fn moved(name: &str, span: Span) -> Error {

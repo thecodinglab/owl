@@ -35,6 +35,25 @@ impl Value {
             Value::Str(_) => false,
         }
     }
+
+    fn write(&self, out: &mut String, quoted: bool) {
+        match self {
+            Value::Nil => out.push_str("nil"),
+            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Value::Number(n) => out.push_str(&format_number(*n)),
+            Value::Str(s) if quoted => out.push_str(&format!("{s:?}")),
+            Value::Str(s) => out.push_str(s),
+            Value::Ref(r) if quoted => {
+                if r.mutable {
+                    out.push_str("&mut ")
+                } else {
+                    out.push_str("&")
+                }
+                r.get().write(out, quoted);
+            }
+            Value::Ref(r) => r.get().write(out, quoted),
+        };
+    }
 }
 
 impl PartialEq for Value {
@@ -51,16 +70,9 @@ impl PartialEq for Value {
 
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Value::Nil => f.write_str("nil"),
-            Value::Bool(b) => f.write_str(if *b { "true" } else { "false" }),
-            Value::Number(n) => f.write_str(&format_number(*n)),
-            Value::Str(s) => f.write_str(&format!("{s:?}")),
-            Value::Ref(r) => {
-                let prefix = if r.mutable { "&mut " } else { "&" };
-                write!(f, "{prefix}{}", *r.get())
-            }
-        }
+        let mut out = String::new();
+        self.write(&mut out, false);
+        f.write_str(&out)
     }
 }
 
