@@ -263,17 +263,27 @@ impl<'src> Parser<'src> {
     }
 
     fn unary(&mut self) -> Result<Expr> {
-        // TODO: deref and borrow
-        let op = match self.peek_kind() {
-            TokenKind::Bang => UnaryOp::Not,
-            TokenKind::Minus => UnaryOp::Neg,
-            _ => return self.postfix(),
-        };
+        if !matches!(
+            self.peek_kind(),
+            TokenKind::Bang | TokenKind::Minus | TokenKind::Amp | TokenKind::Star
+        ) {
+            return self.postfix();
+        }
         let token = self.bump();
-        let operand = self.nested(Self::unary)?;
+        let mutable = token.kind == TokenKind::Amp && self.eat(TokenKind::Mut);
+        let operand = Box::new(self.nested(Self::unary)?);
         Ok(Expr {
             span: Span::combine(token.span, operand.span),
-            kind: ExprKind::Unary(op, Box::new(operand)),
+            kind: match token.kind {
+                TokenKind::Bang => ExprKind::Unary(UnaryOp::Not, operand),
+                TokenKind::Minus => ExprKind::Unary(UnaryOp::Neg, operand),
+                TokenKind::Star => ExprKind::Deref(operand),
+                TokenKind::Amp => ExprKind::Borrow {
+                    mutable,
+                    expr: operand,
+                },
+                _ => unreachable!("checked above"),
+            },
         })
     }
 

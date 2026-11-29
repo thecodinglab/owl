@@ -1,5 +1,5 @@
 use std::{
-    cell::{Ref, RefCell},
+    cell::Ref,
     collections::HashMap,
     ops::Deref,
     rc::{Rc, Weak},
@@ -8,28 +8,12 @@ use std::{
 use crate::{
     ast::{BinaryOp, Block, Expr, ExprKind, LogicalOp, Param, Program, Stmt, UnaryOp},
     error::{Error, Span},
-    value::Value,
+    value::{Loan, Reference, Slot, Value},
 };
 
 const MAX_CALL_DEPTH: usize = 200;
 
 // storage
-
-struct Slot {
-    name: String,
-    mutable: bool,
-    value: RefCell<Option<Value>>,
-}
-
-impl Slot {
-    fn new(name: &str, mutable: bool, value: Value) -> Rc<Slot> {
-        Rc::new(Slot {
-            name: name.into(),
-            mutable,
-            value: RefCell::new(Some(value)),
-        })
-    }
-}
 
 struct Function {
     name: String,
@@ -92,6 +76,18 @@ struct Frame {
     scope: Rc<Scope>,
 }
 
+struct Place {
+    slot: Rc<Slot>,
+    name: String,
+    via: Option<Via>,
+}
+
+struct Via {
+    reference: Reference,
+    root: Option<Rc<Slot>>,
+    writable: bool,
+}
+
 // control flow
 
 enum Flow {
@@ -111,21 +107,19 @@ type Eval<T> = Result<T, Flow>;
 
 enum Operand {
     Temporary(Value),
-    Place(Rc<Slot>),
+    Borrowed(Reference),
 }
 
 enum OperandRef<'a> {
     Temporary(&'a Value),
-    Place(Ref<'a, Value>),
+    Borrowed(Ref<'a, Value>),
 }
 
 impl Operand {
-    fn get(&self, span: Span) -> Result<OperandRef<'_>, Error> {
+    fn get(&self) -> OperandRef<'_> {
         match self {
-            Operand::Temporary(value) => Ok(OperandRef::Temporary(value)),
-            Operand::Place(slot) => Ref::filter_map(slot.value.borrow(), Option::as_ref)
-                .map(OperandRef::Place)
-                .map_err(|_| moved(&slot.name, span)),
+            Operand::Temporary(value) => OperandRef::Temporary(value),
+            Operand::Borrowed(reference) => OperandRef::Borrowed(reference.get()),
         }
     }
 }
@@ -136,7 +130,7 @@ impl Deref for OperandRef<'_> {
     fn deref(&self) -> &Value {
         match self {
             OperandRef::Temporary(value) => value,
-            OperandRef::Place(value) => value,
+            OperandRef::Borrowed(value) => value,
         }
     }
 }
@@ -201,9 +195,9 @@ impl Interpreter {
         let result = self.exec_block_body(block);
 
         let frame = self.frame_mut();
-        frame.slots.truncate(mark);
+        let locals = frame.slots.split_off(mark);
         frame.scope = outer;
-        result
+        drop_locals(result, locals, block.span)
     }
 
     fn exec_block_body(&mut self, block: &Block) -> Eval<Value> {
@@ -270,7 +264,11 @@ impl Interpreter {
             ExprKind::Binary(op, lhs, rhs) => self.eval_binary(*op, lhs, rhs, expr.span),
             ExprKind::Logical(op, lhs, rhs) => self.eval_logical(*op, lhs, rhs),
 
-            ExprKind::Var(_) => self.eval_var(expr),
+            ExprKind::Var(_) | ExprKind::Deref(_) => self.eval_place(expr),
+            ExprKind::Borrow {
+                mutable,
+                expr: inner,
+            } => self.eval_borrow(*mutable, inner),
             ExprKind::Call(callee, args) => self.eval_call(callee, args, expr.span),
 
             ExprKind::If {
@@ -302,12 +300,12 @@ impl Interpreter {
             | BinaryOp::Ge => {
                 let a = self.eval_operand(lhs)?;
                 let b = self.eval_operand(rhs)?;
-                Ok(compare(op, &*a.get(lhs.span)?, &*b.get(rhs.span)?, span)?)
+                Ok(compare(op, &a.get(), &b.get(), span)?)
             }
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
                 let a = self.eval(lhs)?;
                 let b = self.eval_operand(rhs)?;
-                Ok(arithmetic(op, &a, &*b.get(rhs.span)?, span)?)
+                Ok(arithmetic(op, &a, &b.get(), span)?)
             }
         }
     }
@@ -349,23 +347,20 @@ impl Interpreter {
         span: Span,
     ) -> Eval<Value> {
         let value = self.eval(value)?;
-        let slot = self.resolve_slot(target)?;
-        if !slot.mutable {
-            return Err(Error::runtime(
-                format!("cannot assign twice to immutable variable `{}`", slot.name),
-                span,
-            )
-            .into());
-        }
+        let place = self.resolve_place(target)?;
+        check_write(&place, span)?;
         let new = match op {
             None => value,
             Some(op) => {
-                let current = Operand::Place(slot.clone());
-                arithmetic(op, &*current.get(target.span)?, &value, span)?
+                let current = place.slot.value.borrow();
+                let current = current
+                    .as_ref()
+                    .ok_or_else(|| moved(&place.name, target.span))?;
+                arithmetic(op, current, &value, span)?
             }
         };
-        // Assigning to a moved-from variable is allowed and re-initializes it.
-        *slot.value.borrow_mut() = Some(new);
+        let old = place.slot.value.borrow_mut().replace(new);
+        drop(old);
         Ok(Value::Nil)
     }
 
@@ -441,7 +436,8 @@ impl Interpreter {
             .collect();
         self.frames.push(Frame { slots, scope });
         let result = self.exec_block(&function.body);
-        self.frames.pop();
+        let frame = self.frames.pop().expect("the call pushed a frame");
+        let result = drop_locals(result, frame.slots, function.body.span);
 
         match result {
             Ok(value) | Err(Flow::Return(value)) => Ok(value),
@@ -451,21 +447,89 @@ impl Interpreter {
 
     // variables
 
-    fn eval_var(&mut self, expr: &Expr) -> Eval<Value> {
-        let slot = self.resolve_slot(expr)?;
-        let mut cell = slot.value.borrow_mut();
-        let value = cell.take().ok_or_else(|| moved(&slot.name, expr.span))?;
-        if value.is_copy() {
-            *cell = Some(value.clone());
-        }
+    fn eval_place(&mut self, expr: &Expr) -> Eval<Value> {
+        let place = self.resolve_place(expr)?;
+        check_use(&place, expr.span)?;
+        let mut cell = place.slot.value.borrow_mut();
+        let value = match cell.as_ref() {
+            None => return Err(moved(&place.name, expr.span).into()),
+            Some(value) if value.is_copy() => value.clone(),
+            Some(_) => {
+                check_move(&place, expr.span)?;
+                cell.take().expect("checked above")
+            }
+        };
         Ok(value)
     }
 
     fn eval_operand(&mut self, expr: &Expr) -> Eval<Operand> {
-        match expr.kind {
-            ExprKind::Var(_) => Ok(Operand::Place(self.resolve_slot(expr)?)),
-            _ => Ok(Operand::Temporary(self.eval(expr)?)),
+        if expr.kind.is_place() {
+            let place = self.resolve_place(expr)?;
+            Ok(Operand::Borrowed(borrow(place, false, expr.span)?))
+        } else {
+            Ok(Operand::Temporary(self.eval(expr)?))
         }
+    }
+
+    fn eval_borrow(&mut self, mutable: bool, expr: &Expr) -> Eval<Value> {
+        if !expr.kind.is_place() {
+            let value = self.eval(expr)?;
+            let slot = Slot::new("temporary", true, value);
+            let loan = Loan::direct(&slot, mutable);
+            return Ok(Value::Ref(Reference {
+                target: slot,
+                mutable,
+                loan,
+            }));
+        }
+        let place = self.resolve_place(expr)?;
+        Ok(Value::Ref(borrow(place, mutable, expr.span)?))
+    }
+
+    fn resolve_place(&mut self, expr: &Expr) -> Eval<Place> {
+        match &expr.kind {
+            ExprKind::Var(_) => {
+                let slot = self.resolve_slot(expr)?;
+                Ok(Place {
+                    name: slot.name.clone(),
+                    slot,
+                    via: None,
+                })
+            }
+            ExprKind::Deref(inner) => self.resolve_deref(inner, expr.span),
+            _ => Err(Error::runtime("expected a place expression", expr.span).into()),
+        }
+    }
+
+    fn resolve_deref(&mut self, inner: &Expr, span: Span) -> Eval<Place> {
+        let (reference, name, root, writable) = if inner.kind.is_place() {
+            let place = self.resolve_place(inner)?;
+            check_use(&place, inner.span)?;
+            let reference = match place.slot.value.borrow().as_ref() {
+                Some(Value::Ref(reference)) => reference.clone(),
+                Some(other) => return Err(cannot_deref(other, span).into()),
+                None => return Err(moved(&place.name, inner.span).into()),
+            };
+            let (root, writable) = match place.via {
+                None => (Some(place.slot), true),
+                Some(via) => (via.root, via.writable),
+            };
+            (reference, place.name, root, writable)
+        } else {
+            match self.eval(inner)? {
+                Value::Ref(reference) => (reference, "<temporary>".to_string(), None, true),
+                other => return Err(cannot_deref(&other, span).into()),
+            }
+        };
+        Ok(Place {
+            slot: reference.target.clone(),
+            name: format!("*{name}"),
+            via: Some(Via {
+                writable: writable && reference.mutable,
+                reference,
+                root,
+            }),
+        })
     }
 
     fn resolve_slot(&self, expr: &Expr) -> Result<Rc<Slot>, Error> {
@@ -487,6 +551,149 @@ fn moved(name: &str, span: Span) -> Error {
     Error::runtime(format!("use of moved value: `{name}`"), span)
 }
 
+fn cannot_deref(value: &Value, span: Span) -> Error {
+    Error::runtime(
+        format!("type `{}` cannot be dereferenced", value.type_name()),
+        span,
+    )
+}
+
+// borrow checking
+
+fn check_use(place: &Place, span: Span) -> Result<(), Error> {
+    let locked = match &place.via {
+        None => place.slot.is_exclusive(),
+        Some(via) => via.root.as_ref().is_some_and(|root| root.is_exclusive()),
+    };
+    if locked {
+        return Err(Error::runtime(
+            format!(
+                "cannot use `{}` because it was mutably borrowed",
+                place.name
+            ),
+            span,
+        ));
+    }
+    Ok(())
+}
+
+fn check_move(place: &Place, span: Span) -> Result<(), Error> {
+    let message = match &place.via {
+        None if place.slot.is_borrowed() => {
+            format!("cannot move out of `{}` because it is borrowed", place.name)
+        }
+        None => return Ok(()),
+        Some(via) => format!(
+            "cannot move out of `{}` which is behind a {} reference",
+            place.name,
+            if via.reference.mutable {
+                "mutable"
+            } else {
+                "shared"
+            }
+        ),
+    };
+    Err(Error::runtime(message, span))
+}
+
+fn check_write(place: &Place, span: Span) -> Result<(), Error> {
+    let name = &place.name;
+    let message = match &place.via {
+        None if !place.slot.mutable => {
+            format!("cannot assign twice to immutable variable `{name}`")
+        }
+        None if place.slot.is_borrowed() => {
+            format!("cannot assign to `{name}` because it is borrowed")
+        }
+        None => return Ok(()),
+        Some(via) if !via.writable => {
+            format!("cannot assign to `{name}`, which is behind a `&` reference")
+        }
+        Some(via) if via.root.as_ref().is_some_and(|root| root.is_borrowed()) => {
+            format!("cannot assign to `{name}` because it is borrowed")
+        }
+        Some(_) => return Ok(()),
+    };
+    Err(Error::runtime(message, span))
+}
+
+fn borrow(place: Place, mutable: bool, span: Span) -> Result<Reference, Error> {
+    let name = &place.name;
+    match place.via {
+        None => {
+            let slot = place.slot;
+            if slot.value.borrow().is_none() {
+                return Err(Error::runtime(
+                    format!("borrow of moved value: `{name}`"),
+                    span,
+                ));
+            }
+            if mutable && !slot.mutable {
+                return Err(Error::runtime(
+                    format!("cannot borrow `{name}` as mutable, as it is not declared as mutable"),
+                    span,
+                ));
+            }
+            check_conflict(&slot, mutable, name, span)?;
+            let loan = Loan::direct(&slot, mutable);
+            Ok(Reference {
+                target: slot,
+                mutable,
+                loan,
+            })
+        }
+        Some(via) => {
+            if mutable && !via.writable {
+                return Err(Error::runtime(
+                    format!("cannot borrow `{name}` as mutable, as it is behind a `&` reference"),
+                    span,
+                ));
+            }
+            if let Some(root) = &via.root {
+                check_conflict(root, mutable, name, span)?;
+            }
+            if !via.reference.mutable {
+                return Ok(via.reference);
+            }
+            let loan = Loan::reborrow(via.reference.loan, via.root.as_ref(), mutable);
+            Ok(Reference {
+                target: place.slot,
+                mutable,
+                loan,
+            })
+        }
+    }
+}
+
+fn check_conflict(slot: &Slot, mutable: bool, name: &str, span: Span) -> Result<(), Error> {
+    let message = if slot.is_exclusive() && mutable {
+        format!("cannot borrow `{name}` as mutable more than once at a time")
+    } else if slot.is_exclusive() {
+        format!("cannot borrow `{name}` as immutable because it is also borrowed as mutable")
+    } else if slot.is_shared() && mutable {
+        format!("cannot borrow `{name}` as mutable because it is also borrowed as immutable")
+    } else {
+        return Ok(());
+    };
+    Err(Error::runtime(message, span))
+}
+
+fn drop_locals<T>(result: Eval<T>, locals: Vec<Rc<Slot>>, span: Span) -> Eval<T> {
+    for slot in locals.iter().rev() {
+        let value = slot.value.borrow_mut().take();
+        drop(value);
+    }
+    if matches!(result, Err(Flow::Error(_))) {
+        return result;
+    }
+    if let Some(slot) = locals.iter().find(|slot| slot.is_loaned()) {
+        return Err(
+            Error::runtime(format!("`{}` does not live long enough", slot.name), span).into(),
+        );
+    }
+    result
+}
+
 fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
@@ -503,6 +710,7 @@ fn escaped(flow: Flow, place: &str, span: Span) -> Error {
 
 fn unary(op: UnaryOp, value: &Value, span: Span) -> Result<Value, Error> {
     match (op, value) {
+        (op, Value::Ref(reference)) => unary(op, &reference.get(), span),
         (UnaryOp::Neg, Value::Number(n)) => Ok(Value::Number(-n)),
         (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
         (op, other) => Err(Error::runtime(
@@ -517,6 +725,15 @@ fn unary(op: UnaryOp, value: &Value, span: Span) -> Result<Value, Error> {
 }
 
 fn arithmetic(op: BinaryOp, a: &Value, b: &Value, span: Span) -> Result<Value, Error> {
+    if let Value::Ref(reference) = b {
+        return arithmetic(op, a, &reference.get(), span);
+    }
+    if let Value::Ref(reference) = a {
+        let target = reference.get();
+        if let Value::Number(_) = *target {
+            return arithmetic(op, &target, b, span);
+        }
+    }
     match (op, a, b) {
         (BinaryOp::Add, Value::Number(x), Value::Number(y)) => Ok(Value::Number(x + y)),
         (BinaryOp::Add, Value::Str(x), Value::Str(y)) => Ok(Value::Str(format!("{x}{y}"))),
@@ -552,6 +769,7 @@ fn compare(op: BinaryOp, a: &Value, b: &Value, span: Span) -> Result<Value, Erro
     }
 
     let ordering = match (a, b) {
+        (Value::Ref(x), Value::Ref(y)) => return compare(op, &x.get(), &y.get(), span),
         (Value::Number(x), Value::Number(y)) => x.partial_cmp(y),
         (Value::Str(x), Value::Str(y)) => Some(x.cmp(y)),
         _ => {

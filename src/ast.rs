@@ -57,7 +57,11 @@ pub enum ExprKind {
     Logical(LogicalOp, Box<Expr>, Box<Expr>),
     // vars
     Var(String),
-    // TODO: Borrow { mutable: bool, expr: Box<Expr> }, Deref(Box<Expr>),
+    Borrow {
+        mutable: bool,
+        expr: Box<Expr>,
+    },
+    Deref(Box<Expr>),
     // TODO .., Index(Box<Expr>, Box<Expr>),
     Call(Box<Expr>, Vec<Expr>),
     If {
@@ -75,7 +79,7 @@ pub enum ExprKind {
 
 impl ExprKind {
     pub fn is_place(&self) -> bool {
-        matches!(self, ExprKind::Var(_))
+        matches!(self, ExprKind::Var(_) | ExprKind::Deref(_))
     }
 }
 
@@ -182,14 +186,14 @@ impl Printer {
             ExprKind::Logical(op, lhs, rhs) => {
                 format!("({} {} {})", self.expr(lhs), op.symbol(), self.expr(rhs))
             }
-            // ExprKind::Borrow { mutable, expr } => {
-            //     format!(
-            //         "(&{}{})",
-            //         if *mutable { "mut " } else { "" },
-            //         self.expr(expr)
-            //     )
-            // }
-            // ExprKind::Deref(inner) => format!("(*{})", self.expr(inner)),
+            ExprKind::Borrow { mutable, expr } => {
+                format!(
+                    "(&{}{})",
+                    if *mutable { "mut " } else { "" },
+                    self.expr(expr)
+                )
+            }
+            ExprKind::Deref(inner) => format!("(*{})", self.expr(inner)),
             // ExprKind::Index(base, index) => format!("{}[{}]", self.expr(base), self.expr(index)),
             ExprKind::Call(callee, args) => {
                 let args: Vec<_> = args.iter().map(|e| self.expr(e)).collect();
