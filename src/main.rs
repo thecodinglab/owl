@@ -83,7 +83,7 @@ fn run(path: &str, src: String, mode: Mode) -> ExitCode {
         Ok(tokens) => tokens,
         Err(err) => return report(err),
     };
-    let mut parser = Parser::new(tokens);
+    let parser = Parser::new(tokens);
     let program = match parser.parse() {
         Ok(program) => program,
         Err(err) => return report(err),

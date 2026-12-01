@@ -1,4 +1,4 @@
-use crate::{error::Span, value::format_number};
+use crate::error::Span;
 
 #[derive(Debug, Clone)]
 pub struct Program {
