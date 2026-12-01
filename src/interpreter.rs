@@ -27,6 +27,7 @@ struct Function {
 enum Builtin {
     Print,
     Debug,
+    Type,
 }
 
 impl Builtin {
@@ -34,6 +35,7 @@ impl Builtin {
         match name {
             "print" => Some(Builtin::Print),
             "debug" => Some(Builtin::Debug),
+            "type" => Some(Builtin::Type),
             _ => None,
         }
     }
@@ -42,6 +44,7 @@ impl Builtin {
         match self {
             Builtin::Print => "print",
             Builtin::Debug => "debug",
+            Builtin::Type => "type",
         }
     }
 
@@ -49,6 +52,7 @@ impl Builtin {
         match self {
             Builtin::Print => None,
             Builtin::Debug => Some(1),
+            Builtin::Type => Some(1),
         }
     }
 }
@@ -477,6 +481,10 @@ impl Interpreter {
                 let value = self.eval(&args[0])?;
                 let _ = writeln!(self.stderr, "{value:?}");
                 Ok(value)
+            }
+            Builtin::Type => {
+                let value = self.eval(&args[0])?;
+                Ok(Value::Str(value.type_name().into()))
             }
         }
     }
