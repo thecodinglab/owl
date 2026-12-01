@@ -59,6 +59,7 @@ impl Value {
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
+            (Self::Nil, Self::Nil) => true,
             (Self::Bool(x), Self::Bool(y)) => x == y,
             (Self::Number(x), Self::Number(y)) => x == y,
             (Self::Str(x), Self::Str(y)) => x == y,
