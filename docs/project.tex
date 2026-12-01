@@ -1,0 +1,194 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage[hidelinks]{hyperref}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\parskip}{10pt}
+\setlength{\parindent}{0pt}
+
+\definecolor{kw}{RGB}{0,72,150}
+\definecolor{cm}{RGB}{110,110,110}
+\definecolor{st}{RGB}{160,40,40}
+\definecolor{bg}{RGB}{247,247,247}
+
+\lstset{
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{kw}\bfseries,
+  commentstyle=\color{cm}\itshape,
+  stringstyle=\color{st},
+  backgroundcolor=\color{bg},
+  frame=single,
+  rulecolor=\color{bg},
+  framesep=4pt,
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  breaklines=true,
+  aboveskip=8pt,
+  belowskip=8pt,
+}
+
+\lstdefinelanguage{int}{
+  keywords={let,fn,if,else,while,return,true,false,nil,and,or},
+  comment=[l]{//},
+  morestring=[b]",
+}
+
+\title{
+  \textbf{Project Proposal} \\[8pt]
+  \large A Small Interpreted Programming Language in Rust \\[8pt]
+  \small UZH Programming Languages and Paradigms, Fall 2026
+}
+
+\author{Florian Walter (\texttt{florian.walter@uzh.ch})}
+
+\date{17 October 2026}
+
+\begin{document}
+\maketitle
+
+\section{Project Description}
+
+Implement a small, dynamically typed scripting language together with its
+interpreter in Rust. The project covers the full pipeline from source code to
+execution. A lexer turning the source code into tokens, a recursive-descent
+parser building an abstract syntax tree and an evaluator. The language itself
+should be Turing-complete and support things like variables, arithmetic
+expressions, \texttt{if}/\texttt{else} statements and \texttt{while} loops.
+
+\subsection*{Example}
+
+\begin{lstlisting}[language=int]
+fn fib(n) {
+  if n < 2 {
+    return n;
+  }
+  return fib(n - 1) + fib(n - 2);
+}
+
+fib(20);
+\end{lstlisting}
+
+\section{Motivation}
+
+Compilers and interpreters are one of the classic application domains of Rust.
+The Rust compiler itself, the Ruff and Biome toolchains, and many language
+runtimes are written in it. Building a language implementation is a good fit
+for learning Rust for these reasons:
+
+\begin{itemize}
+  \item \textbf{Data modelling:} Tokens, AST nodes, runtime values and errors
+    are naturally expressed as Rust enums (algebraic data types).
+  \item \textbf{Ownership \& borrowing:} A lexer that borrows slices from the
+    source text, a recursive AST that needs heap allocation, and nested scopes
+    that are shared between closures each force a deliberate decision about who
+    owns and borrows which data.
+  \item \textbf{Explicit error handling:} Every stage can fail on malformed
+    input, which makes error checking and handling fundamental.
+\end{itemize}
+
+\section{System Architecture}
+
+The interpreter is a single Cargo package with a library crate (the language
+implementation) and a thin binary crate (command-line interface).
+
+Data flows through four stages:
+
+\begin{center}
+\begin{tikzpicture}[
+    node distance=0.55cm,
+    stage/.style={draw, rounded corners, minimum height=0.9cm, minimum width=2.0cm, align=center, font=\small},
+    data/.style={font=\scriptsize\ttfamily, midway, above},
+    >={Stealth[length=2mm]}]
+
+  \node[stage] (src) {Source code};
+  \node[stage, right=1.1cm of src] (lex) {Lexer};
+  \node[stage, right=1.1cm of lex] (par) {Parser};
+  \node[stage, right=1.1cm of par] (int) {Interpreter};
+  \node[stage, right=1.1cm of int] (out) {Output};
+  \draw[->] (src) -- node[data] {\&str} (lex);
+  \draw[->] (lex) -- node[data] {Token} (par);
+  \draw[->] (par) -- node[data] {AST} (int);
+  \draw[->] (int) -- node[data] {Value} (out);
+\end{tikzpicture}
+\end{center}
+
+\begin{description}[style=nextline, leftmargin=1.2cm]
+  \item[\texttt{lexer.rs}] Iterates over the characters of the source and
+    produces tokens (keywords, identifiers, literals, operators). Reports
+    unterminated strings and unknown characters. The lexer should ideally be
+    zero-copy and emit tokens that reference parts of the source code instead.
+  \item[\texttt{ast.rs}] Definitions of expressions and statements, plus
+    a pretty-printer used for debugging and testing.
+  \item[\texttt{parser.rs}] Recursive descent parser which builds the entire
+    AST. Reports the expected and the found token on syntax errors.
+  \item[\texttt{value.rs}] The runtime value enum (number, string, etc.) used by
+    the interpreter.
+  \item[\texttt{interpreter.rs}] Walks the AST and evaluates it, returning the
+    last result. Reports runtime errors such as trying to multiply two strings.
+  \item[\texttt{main.rs}] The main entrypoint of the CLI application taking in
+    a file and passing it through the lexer, parser and interpreter, and lastly
+    outputting the evaluated result.
+\end{description}
+
+\section{Scope}
+
+\subsection*{Must-haves}
+\begin{itemize}
+  \item A lexer with comments, and string literals.
+  \item The parser producing an AST with correct precedence and associativity.
+  \item An interpreter supporting variables with block scoping, arithmetic,
+    comparison and logical operators, \texttt{if}/\texttt{else},
+    \texttt{while}, and user-defined functions with parameters.
+  \item Error messages for lexing, parsing and runtime errors.
+  \item Command-line interface to evaluate a source file.
+  \item README with an overview, instructions, and a set of example programs.
+\end{itemize}
+
+\subsection*{Nice-to-haves}
+\begin{itemize}
+  \item Errors that include their position in the source code.
+  \item First-class functions.
+  \item Closures (functions capturing their surrounding scope).
+  \item A REPL for quick and easy demonstration purposes.
+  \item Arrays with indexing and a few built-in functions (\texttt{len},
+    \texttt{append}).
+\end{itemize}
+
+\subsection*{Out of scope}
+\begin{itemize}
+  \item A static type system or type inference.
+  \item Compilation to bytecode or native code.
+  \item A custom garbage collector.
+\end{itemize}
+
+\section{Potential Challenges}
+
+\begin{description}[style=nextline, leftmargin=1.2cm]
+  \item[Lifetimes in a zero-copy lexer]
+    Tokens that borrow from the source introduce lifetime parameters that
+    spread through the parser. If this becomes a blocker, tokens will own their
+    text at the cost of a few extra allocations instead of being zero-copy.
+  \item[Source locations in error messages]
+    To point at the offending code, every token has to carry its line and
+    column, and the parser has to copy these positions into the AST nodes so
+    that the interpreter can report them for runtime errors.
+  \item[Shared, mutable scopes]
+    Closures require state that outlives the function call that created it and
+    that can be mutated from several places, which conflicts with Rust's
+    single-owner model. If closures turn out to be too time-consuming, they are
+    a nice-to-have and can be dropped while keeping plain functions.
+\end{description}
+
+\end{document}

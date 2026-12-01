@@ -1,0 +1,351 @@
+% Build with LuaLaTeX (fontspec):  latexmk -lualatex presentation.tex
+\documentclass[aspectratio=169,10pt]{beamer}
+
+\usepackage{fontspec}
+\usepackage{fancyvrb}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+
+% -- tokens -------------------------------------------------------------------
+%
+% One colour means one thing:
+%   ink    everything that is simply true
+%   muted  secondary prose, comments
+%   faint  hairlines and tree edges
+%   red    code Owl rejects, and the carets that point at it (rustc's error red)
+%   blue   interpreter state: slots, counters, loans
+
+\definecolor{ink}{HTML}{1E2633}
+\definecolor{muted}{HTML}{5F6B7A}
+\definecolor{faint}{HTML}{C9D0D8}
+\definecolor{red}{HTML}{C8261B}
+\definecolor{blue}{HTML}{2457C5}
+\definecolor{bluewash}{HTML}{EDF2FC}
+
+\usefonttheme{professionalfonts}
+\setsansfont{Ysabeau}[
+  Extension=.otf, UprightFont=*-Regular, BoldFont=*-SemiBold,
+  ItalicFont=*-Italic, BoldItalicFont=*-SemiBoldItalic,
+  Numbers=Lining]
+\newfontfamily\displayfont{Ysabeau}[
+  Extension=.otf, UprightFont=*-ExtraBold, Numbers=Lining]
+\setmonofont{MonaspaceNeon}[
+  Extension=.otf, UprightFont=*-Regular, BoldFont=*-Bold,
+  ItalicFont=*-Italic, RawFeature=-calt, Scale=0.85]
+
+\setbeamercolor{normal text}{fg=ink,bg=white}
+\setbeamercolor{frametitle}{fg=ink}
+\setbeamercolor{structure}{fg=ink}
+\setbeamerfont{frametitle}{size=\LARGE,series=\bfseries}
+\setbeamertemplate{navigation symbols}{}
+\setbeamersize{text margin left=14mm,text margin right=14mm}
+\setbeamertemplate{frametitle}{%
+  \vspace*{5mm}%
+  {\usebeamerfont{frametitle}\usebeamercolor[fg]{frametitle}\insertframetitle\par}%
+  \vspace*{-2mm}}
+\setbeamertemplate{footline}{%
+  \hfill{\scriptsize\color{muted}\insertframenumber}\hspace*{14mm}\vspace*{6mm}}
+\setbeamertemplate{itemize items}{\color{muted}\textbullet}
+
+% Code is set verbatim. [ and ] are the command brackets, so braces stay literal.
+%   \E[...]  rejected: carets and the error message
+%   \C[...]  comment
+%   \B[...]  the part of the code the slide is about
+\newcommand{\E}[1]{\textcolor{red}{#1}}
+\newcommand{\C}[1]{\textcolor{muted}{#1}}
+\newcommand{\B}[1]{\textbf{#1}}
+\DefineVerbatimEnvironment{code}{Verbatim}{commandchars=\\\[\],fontsize=\small,baselinestretch=1.05}
+\DefineVerbatimEnvironment{bigcode}{Verbatim}{commandchars=\\\[\],fontsize=\normalsize,baselinestretch=1.05}
+
+\newcommand{\aside}[1]{{\color{muted}#1}}
+
+% tikz styles
+\tikzset{
+  >={Stealth[length=2mm]},
+  op/.style={font=\ttfamily\normalsize, inner sep=2pt},
+  leaf/.style={font=\ttfamily\normalsize, inner sep=2pt},
+  slotvar/.style={draw=blue, thick, fill=bluewash, minimum height=8mm,
+    minimum width=10mm, font=\ttfamily, text=blue},
+  slotval/.style={draw=blue, thick, minimum height=8mm, minimum width=24mm,
+    font=\ttfamily},
+  empty/.style={draw=blue, thick, dashed, minimum height=8mm,
+    minimum width=24mm, font=\ttfamily, text=muted},
+  stage/.style={font=\large, inner sep=3pt},
+}
+
+\begin{document}
+
+% -- Title ----------------------------------------------------------------------
+
+\begin{frame}[fragile,plain,t]
+  \vspace*{6mm}
+  {\displayfont\fontsize{54}{54}\selectfont Owl\par}
+  \vspace{3mm}
+  {\Large A scripting language that checks Rust's ownership rules\\
+  while the program runs\par}
+
+  \vspace{7mm}
+\begin{bigcode}
+let name = "owl";
+let owner = name;
+let again = name;
+            \E[^^^^ use of moved value: `name`]
+\end{bigcode}
+
+  \vfill
+  {\small\color{muted}Florian Walter\\
+  Programming Languages and Paradigms, UZH, Fall 2026\par}
+  \vspace*{8mm}
+\end{frame}
+
+% -- Map ------------------------------------------------------------------------
+
+\begin{frame}[t]{Three parts were harder than they looked}
+  \vspace{16mm}
+  \centering
+  \begin{tikzpicture}[node distance=16mm]
+    \node[stage, text=muted] (src) {Source};
+    \node[stage, text=muted, right=of src] (lex) {Lexer};
+    \node[stage, right=of lex] (par) {Parser};
+    \node[stage, right=of par] (int) {Interpreter};
+    \foreach \a/\b in {src/lex, lex/par, par/int}
+      \draw[->, faint, thick] (\a) -- (\b);
+
+    \draw[faint, thick] (par.south) -- ++(0,-7mm) coordinate (p);
+    \node[anchor=north, align=center] at (p)
+      {Precedence and\\associativity};
+
+    \draw[faint, thick] (int.south) -- ++(0,-7mm) coordinate (i);
+    \node[anchor=north, align=center] at (i)
+      {Variables as slots\\Ownership and borrowing};
+  \end{tikzpicture}
+
+  \vfill
+  \raggedright
+  \vspace*{6mm}
+\end{frame}
+
+% -- Precedence: the problem -------------------------------------------------------
+
+\begin{frame}[t]{The same tokens can build different trees}
+  \vspace{5mm}
+  \tikzset{
+    tree/.style={level distance=9mm,
+      level 1/.style={sibling distance=16mm},
+      level 2/.style={sibling distance=11mm},
+      edge from parent/.style={draw=faint, thick}}}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.45\textwidth}
+      {\large Precedence\par}
+      \vspace{5mm}
+      \centering
+      \begin{tikzpicture}[tree]
+        \node[font=\ttfamily] at (0,9mm) {1 + 2 * 3};
+        \node[op] {+}
+          child {node[leaf] {1}}
+          child {node[op] {*}
+            child {node[leaf] {2}}
+            child {node[leaf] {3}}};
+      \end{tikzpicture}
+
+      \vspace{4mm}
+      {\large 7}\par
+      \vspace{1mm}
+      {\small\color{red}not \texttt{(1 + 2) * 3}, which is 9\par}
+    \end{column}
+    \begin{column}{0.45\textwidth}
+      {\large Associativity\par}
+      \vspace{5mm}
+      \centering
+      \begin{tikzpicture}[tree]
+        \node[font=\ttfamily] at (0,9mm) {10 - 3 - 2};
+        \node[op] {-}
+          child {node[op] {-}
+            child {node[leaf] {10}}
+            child {node[leaf] {3}}}
+          child {node[leaf] {2}};
+      \end{tikzpicture}
+
+      \vspace{4mm}
+      {\large 5}\par
+      \vspace{1mm}
+      {\small\color{red}not \texttt{10 - (3 - 2)}, which is 9\par}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+% -- Precedence: the solution ------------------------------------------------------
+
+\begin{frame}[fragile,t]{One loop and \texttt{prec + 1} handle both}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.22\textwidth}
+      \aside{Binding power}\par
+      \vspace{2mm}
+      \renewcommand{\arraystretch}{1.3}
+      \begin{tabular}{@{}l@{\hspace{4mm}}l@{}}
+        5 & \texttt{*\ /\ \%} \\
+        4 & \texttt{+\ -} \\
+        3 & comparisons \\
+        2 & \texttt{and} \\
+        1 & \texttt{or} \\
+      \end{tabular}
+    \end{column}
+    \begin{column}{0.74\textwidth}
+\begin{code}
+fn binary(&mut self, min: Prec) -> Result<Expr> {
+    let mut lhs = self.unary()?;
+    while let Some((prec, op)) = self.infix() {
+        if prec < min { break; }
+        self.bump();
+        let rhs = \B[self.binary(prec + 1)]?;
+        lhs = Expr::binary(op, lhs, rhs);
+    }
+    Ok(lhs)
+}
+\end{code}
+    \end{column}
+  \end{columns}
+
+  \vfill
+  \vspace{2mm}
+  The right side only takes \emph{tighter} operators, so equal ones group
+  left.
+  \vspace*{6mm}
+\end{frame}
+
+% -- Slots ----------------------------------------------------------------------
+
+\begin{frame}[fragile,t]{A variable is a slot that references point at}
+  \vspace{5mm}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+\begin{bigcode}
+let x = "owl";
+let x = &x;
+print(*x);    \C[// owl]
+\end{bigcode}
+
+      \vspace{6mm}
+      A name-to-value map can't do this.
+      \begin{itemize}
+        \item A reference needs a place to point at.
+        \item A move leaves that place empty.
+        \item A block drops the places it made.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \aside{\texttt{frame.slots}, newest last}\par
+      \vspace{3mm}
+      \begin{tikzpicture}
+        \node[slotvar] (n0) {x};
+        \node[slotval, right=-0.4pt of n0] (v0) {"owl"};
+        \node[slotvar, below=7mm of n0] (n1) {x};
+        \node[slotval, right=-0.4pt of n1] (v1) {};
+        \node[font=\ttfamily, anchor=west] at ($(v1.west)+(2mm,0)$) {\&};
+        \fill[blue] ($(v1.center)+(4mm,0)$) circle (1.5pt) coordinate (dot);
+        \draw[->, blue, thick] (dot) -- ++(11mm,0) |- (v0.east);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+
+  \vfill
+  \vspace*{6mm}
+\end{frame}
+
+% -- Moves ----------------------------------------------------------------------
+
+\begin{frame}[fragile,t]{A move leaves the slot empty}
+  \vspace{5mm}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.5\textwidth}
+\begin{bigcode}
+let a = "owl";
+let b = a;
+let c = a;
+        \E[^ use of moved value: `a`]
+\end{bigcode}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \aside{after \texttt{let b = a;}}\par
+      \vspace{3mm}
+      \begin{tikzpicture}
+        \node[slotvar] (na) {a};
+        \node[empty, right=-0.4pt of na] (va) {None};
+        \node[slotvar, below=7mm of na] (nb) {b};
+        \node[slotval, right=-0.4pt of nb] (vb) {"owl"};
+        \draw[->, blue, thick] (va.east) to[bend left=50] (vb.east);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+
+  \vfill
+  \vspace*{6mm}
+\end{frame}
+
+% -- Borrowing ------------------------------------------------------------------
+
+\begin{frame}[fragile,t]{Each borrow rule becomes state on the slot}
+  \vspace{5mm}
+\begin{bigcode}
+fn add(a, b) { *a += *b; }
+let mut x = 1;
+add(&mut x, &mut x);
+                 \E[^ cannot borrow `x` as mutable]
+                   \E[more than once at a time]
+\end{bigcode}
+
+  \vfill
+  \renewcommand{\arraystretch}{1.45}
+  \begin{tabular}{@{}l@{\hspace{14mm}}l@{}}
+    \aside{Rust's rule} & \aside{Owl's slot} \\
+    any number of \texttt{\&x} & \textcolor{blue}{\texttt{shared: Cell<usize>}} \\
+    or one \texttt{\&mut x} & \textcolor{blue}{\texttt{exclusive: Cell<bool>}} \\
+    never both & checked before every new borrow \\
+  \end{tabular}
+  \vspace*{6mm}
+\end{frame}
+
+% -- Lifetimes ------------------------------------------------------------------
+
+\begin{frame}[fragile,t]{Rust's \texttt{Drop} decides when an Owl borrow ends}
+  \vspace{2mm}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.4\textwidth}
+\begin{code}
+let mut r = nil;
+{
+  let local = 42;
+  r = &local;
+}
+\end{code}
+      \vspace{1mm}
+      {\small\color{red}\texttt{`local`} does not live long enough\par}
+    \end{column}
+    \begin{column}{0.56\textwidth}
+\begin{code}
+impl Drop for Loan {
+    fn drop(&mut self) {
+        if self.mutable {
+            self.slot.exclusive.set(false);
+        } else {
+            self.slot.shared.update(|n| n - 1);
+        }
+    }
+}
+\end{code}
+    \end{column}
+  \end{columns}
+
+  \vfill
+  Each reference holds a \textcolor{blue}{\texttt{Loan}}. Dropping it ends
+  the borrow.\\[1mm]
+  \vspace*{6mm}
+\end{frame}
+
+% -- Close ----------------------------------------------------------------------
+
+\begin{frame}[t]{Demo \& Questions}
+\end{frame}
+
+\end{document}

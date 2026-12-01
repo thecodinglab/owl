@@ -1,1 +1,14 @@
 /target
+
+# LaTeX intermediate files
+/docs/*.aux
+/docs/*.fdb_latexmk
+/docs/*.fls
+/docs/*.log
+/docs/*.nav
+/docs/*.out
+/docs/*.snm
+/docs/*.synctex.gz
+/docs/*.toc
+/docs/*.vrb
+/docs/*.xdv
