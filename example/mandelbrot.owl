@@ -1,0 +1,39 @@
+fn escape_time(cr, ci, limit) {
+  let mut zr = 0;
+  let mut zi = 0;
+  let mut i = 0;
+  while i < limit and zr * zr + zi * zi <= 4 {
+    let t = zr * zr - zi * zi + cr;
+    zi = 2 * zr * zi + ci;
+    zr = t;
+    i += 1;
+  }
+  i
+}
+
+fn shade(i, limit) {
+  if i >= limit { "@" }
+  else if i > 20 { "%" }
+  else if i > 12 { "#" }
+  else if i > 8 { "*" }
+  else if i > 5 { "+" }
+  else if i > 3 { "-" }
+  else if i > 2 { "." }
+  else { " " }
+}
+
+let limit = 60;
+let mut row = 0;
+while row < 30 {
+  let ci = -1.2 + (row + 0.5) * 0.08;
+  let mut line = "";
+  let mut col = 0;
+  while col < 78 {
+    let cr = -2.2 + col * 0.04;
+    let i = escape_time(cr, ci, limit);
+    line += shade(i, limit);
+    col += 1;
+  }
+  print(line);
+  row += 1;
+}

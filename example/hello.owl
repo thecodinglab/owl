@@ -1,0 +1,35 @@
+// a tour of the basics: bindings, mutation, strings, control flow.
+
+let name = "Owl";
+let mut greeting = "Hello, ";
+greeting += name;
+greeting += "!";
+print(greeting);
+
+// numbers are 64-bit floats. integral values print without a fraction.
+let radius = 2;
+let area = 3.14159 * radius * radius;
+print("area of a circle with radius", radius, "is", area);
+
+// `if` is an expression and so is a block.
+let parity = if radius % 2 == 0 { "even" } else { "odd" };
+let cube = {
+  let squared = radius * radius;
+  squared * radius
+};
+print(radius, "is", parity, "and its cube is", cube);
+
+// loops: `while`, `break` and `continue`.
+let mut i = 0;
+let mut odds = "";
+while true {
+  i += 1;
+  if i > 9 { break; }
+  if i % 2 == 0 { continue; }
+  odds += " ";
+  odds += "*";
+}
+print("odd stars:" + odds);
+
+// the value of the last expression is the result of the program.
+i

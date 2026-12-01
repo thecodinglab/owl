@@ -1,0 +1,31 @@
+fn collatz_length(n) {
+  let mut steps = 0;
+  let mut x = n;
+  while x != 1 {
+    if x % 2 == 0 {
+      x /= 2;
+    } else {
+      x = 3 * x + 1;
+    }
+    steps += 1;
+  }
+  steps
+}
+
+fn consider(n, best, best_len) {
+  let len = collatz_length(n);
+  if len > *best_len {
+    *best = n;
+    *best_len = len;
+    print("new record:", n, "takes", len, "steps");
+  }
+}
+
+let mut best = 1;
+let mut best_len = 0;
+let mut n = 1;
+while n < 10000 {
+  consider(n, &mut best, &mut best_len);
+  n += 1;
+}
+best

@@ -1,0 +1,43 @@
+// fibonacci numbers
+
+// recursive definition: exponential time
+fn fib_rec(n) {
+  if n <= 1 { return n; }
+  fib_rec(n - 1) + fib_rec(n - 2)
+}
+
+// iterative definition: linear time
+fn fib_iter(n) {
+  let mut a = 0;
+  let mut b = 1;
+  let mut i = 0;
+  while i < n {
+    let next = a + b;
+    a = b;
+    b = next;
+    i += 1;
+  }
+  a
+}
+
+print("recursive:", fib_rec(20));
+print("iterative:", fib_iter(20));
+
+// advance a pair of numbers through mutable references.
+fn advance(a, b) {
+  let next = *a + *b;
+  *a = *b;
+  *b = next;
+}
+
+let mut a = 0;
+let mut b = 1;
+let mut i = 0;
+while i < 15 {
+  print("fib", i, "=", a);
+  advance(&mut a, &mut b);
+  i += 1;
+}
+
+// f64 is exact up to 2^53, so fib(78) is the largest one we can trust.
+fib_iter(78)
