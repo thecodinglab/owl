@@ -44,23 +44,26 @@ fn cli(args: Vec<String>) -> ExitCode {
         }
     }
 
-    let source = match file {
-        Some(file) => fs::read_to_string(file),
-        None => io::read_to_string(io::stdin()),
+    let (path, source) = match file {
+        Some(file) => {
+            let source = fs::read_to_string(&file);
+            (file, source)
+        }
+        None => ("<stdin>".to_string(), io::read_to_string(io::stdin())),
     };
     let source = match source {
         Ok(source) => source,
         Err(err) => {
-            eprintln!("{}", err);
+            eprintln!("error: cannot read `{path}`: {err}");
             return ExitCode::FAILURE;
         }
     };
-    run(source, mode)
+    run(&path, source, mode)
 }
 
-fn run(src: String, mode: Mode) -> ExitCode {
+fn run(path: &str, src: String, mode: Mode) -> ExitCode {
     let report = |err: Error| -> ExitCode {
-        eprintln!("{:?}", err);
+        eprint!("{}", err.render(path, &src));
         ExitCode::FAILURE
     };
 
